@@ -67,6 +67,15 @@ public class Job {
         this(type, payload, maxAttempts, null);
     }
 
+    /** A job that must not start before {@code runAt}. A null or past time means it is queued straight away. */
+    public Job(String type, Map<String, Object> payload, int maxAttempts, String idempotencyKey, Instant runAt) {
+        this(type, payload, maxAttempts, idempotencyKey);
+        if (runAt != null && runAt.isAfter(createdAt)) {
+            this.status = JobStatus.SCHEDULED;
+            this.nextRunAt = runAt;
+        }
+    }
+
     public Job(String type, Map<String, Object> payload, int maxAttempts, String idempotencyKey) {
         Instant now = Instant.now();
         this.type = type;

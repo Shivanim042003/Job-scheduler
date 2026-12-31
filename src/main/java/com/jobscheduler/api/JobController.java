@@ -39,7 +39,8 @@ public class JobController {
     public ResponseEntity<JobResponse> submit(
             @Valid @RequestBody SubmitJobRequest request,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
-        var result = jobService.submit(request.type(), request.payload(), request.maxAttempts(), idempotencyKey);
+        var result = jobService.submit(request.type(), request.payload(), request.maxAttempts(),
+                idempotencyKey, request.runAt());
         var job = result.job();
         ResponseEntity.BodyBuilder response = result.created()
                 ? ResponseEntity.accepted()

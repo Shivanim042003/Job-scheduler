@@ -1,6 +1,8 @@
 package com.jobscheduler.domain;
 
 public enum JobStatus {
+    /** Waiting for its start time; not yet published. */
+    SCHEDULED,
     /** Persisted and published, waiting for a worker. */
     QUEUED,
     /** Claimed by a worker. */
