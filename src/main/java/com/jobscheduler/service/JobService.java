@@ -5,6 +5,7 @@ import com.jobscheduler.domain.Job;
 import com.jobscheduler.domain.JobRepository;
 import com.jobscheduler.domain.JobStatus;
 import com.jobscheduler.messaging.JobPublisher;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -74,6 +75,12 @@ public class JobService {
      */
     public SubmitResult submit(String type, Map<String, Object> payload, Integer maxAttempts,
                                String idempotencyKey) {
+        return submit(type, payload, maxAttempts, idempotencyKey, null);
+    }
+
+    /** As above; with a future {@code runAt} the job is only saved, and {@link #releaseDue} queues it later. */
+    public SubmitResult submit(String type, Map<String, Object> payload, Integer maxAttempts,
+                               String idempotencyKey, Instant runAt) {
         int limit = properties.retry().maxAttempts();
         int attempts = maxAttempts == null ? limit : maxAttempts;
         if (attempts < 1 || attempts > limit) {
@@ -94,8 +101,10 @@ public class JobService {
 
         try {
             Job job = tx.execute(status -> {
-                Job saved = repository.saveAndFlush(new Job(type, payload, attempts, idempotencyKey));
-                jdbc.update("insert into outbox (job_id) values (?)", saved.getId());
+                Job saved = repository.saveAndFlush(new Job(type, payload, attempts, idempotencyKey, runAt));
+                if (saved.getStatus() == JobStatus.QUEUED) {
+                    jdbc.update("insert into outbox (job_id) values (?)", saved.getId());
+                }
                 return saved;
             });
             return new SubmitResult(job, true);
@@ -272,6 +281,29 @@ public class JobService {
             }
         }
         return republished;
+    }
+
+    // ---------------------------------------------------------------- scheduled jobs
+
+    /**
+     * Queues up to {@code limit} scheduled jobs whose time has come. One statement moves them to QUEUED and writes
+     * their outbox rows, and SKIP LOCKED lets several API instances do this without releasing a job twice.
+     *
+     * @return number of jobs released
+     */
+    public int releaseDue(int limit) {
+        Timestamp now = Timestamp.from(Instant.now());
+        return jdbc.update("""
+                with due as (
+                    select id from jobs where status = 'SCHEDULED' and next_run_at <= ?
+                     order by next_run_at limit ? for update skip locked
+                ), released as (
+                    update jobs j set status = 'QUEUED', next_run_at = null, updated_at = ?
+                      from due where j.id = due.id
+                    returning j.id
+                )
+                insert into outbox (job_id) select id from released
+                """, now, limit, now);
     }
 
     // ---------------------------------------------------------------- replay
