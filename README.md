@@ -13,7 +13,7 @@ working when workers crash, hang, or report late.
 - **Survives failures:** worker crashes, hung workers, late results from replaced workers, duplicate messages, lost
   publishes and client retries are each handled and each covered by an automated test. See
   [Failure modes handled](#failure-modes-handled).
-- **48 automated tests:** 45 integration tests against real PostgreSQL and RabbitMQ (Testcontainers) and 3 unit
+- **51 automated tests:** 48 integration tests against real PostgreSQL and RabbitMQ (Testcontainers) and 3 unit
   tests. CI runs them on every push.
 
 ## Architecture
@@ -69,6 +69,9 @@ curl -s -X POST localhost:8081/api/jobs -H 'Content-Type: application/json' -H '
 # track it
 curl -s localhost:8081/api/jobs/<id>
 curl -s 'localhost:8081/api/jobs?status=DEAD'
+
+# run a DEAD job again
+curl -s -X POST localhost:8081/api/jobs/<id>/retry
 ```
 
 Built-in job types for exercising the failure paths:
@@ -185,7 +188,7 @@ scrape them remove `SPRING_MAIN_WEBAPPLICATIONTYPE: none` from the worker servic
 mvn verify        # needs Docker: Testcontainers starts real PostgreSQL and RabbitMQ
 ```
 
-48 tests: 45 integration tests (real PostgreSQL and RabbitMQ) and 3 unit tests.
+51 tests: 48 integration tests (real PostgreSQL and RabbitMQ) and 3 unit tests.
 
 | class | what it proves |
 |---|---|
@@ -198,6 +201,7 @@ mvn verify        # needs Docker: Testcontainers starts real PostgreSQL and Rabb
 | `OutboxIntegrationTest` (3) | job and outbox row commit or roll back together; outbox drains |
 | `IdempotencyKeyIntegrationTest` (6) | repeat and concurrent submissions with one key create one job |
 | `JobApiIntegrationTest` (4), `MetricsIntegrationTest` (1) | HTTP behaviour, validation, Prometheus endpoint |
+| `RecoveryGapsIntegrationTest` (3) | duplicates respect backoff; slow effects keep ownership; dead jobs can be replayed |
 | `BackoffPolicyTest` (3) | backoff math (unit tests) |
 
 ## Known limitations / next steps
@@ -205,5 +209,5 @@ mvn verify        # needs Docker: Testcontainers starts real PostgreSQL and Rabb
 - Handlers must be safe to re-run for anything outside `IdempotentEffects`.
 - Changing `initial-delay`, `max-delay` or `max-attempts` changes retry-queue arguments, which RabbitMQ refuses to
   re-declare; delete the `jobs.retry.*` queues when tuning.
-- No job cancellation, dead-letter replay endpoint, priorities, or scheduled (future) start times.
+- No job cancellation, priorities, or scheduled (future) start times.
 - No authentication on the REST API.

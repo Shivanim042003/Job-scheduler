@@ -5,6 +5,7 @@ import com.jobscheduler.domain.Job;
 import com.jobscheduler.domain.JobRepository;
 import com.jobscheduler.domain.JobStatus;
 import com.jobscheduler.messaging.JobPublisher;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
@@ -34,6 +35,9 @@ public class JobService {
             EnumSet.of(JobStatus.QUEUED, JobStatus.RETRYING, JobStatus.RUNNING);
     private static final Set<JobStatus> NOT_TERMINAL =
             EnumSet.of(JobStatus.QUEUED, JobStatus.RETRYING, JobStatus.RUNNING);
+
+    /** Allows for small clock differences between workers when judging whether a retry is due. */
+    private static final Duration EARLY_RETRY_TOLERANCE = Duration.ofSeconds(1);
 
     /** @param created false when an earlier submission with the same idempotency key was returned instead */
     public record SubmitResult(Job job, boolean created) {
@@ -149,6 +153,13 @@ public class JobService {
             }
         }
 
+        // A duplicate message must not cut a backoff short; the delayed retry message will arrive when due.
+        // Redeliveries are let through: one can be the only message left if publishing the retry failed.
+        if (!redelivered && job.getStatus() == JobStatus.RETRYING && job.getNextRunAt() != null
+                && job.getNextRunAt().isAfter(Instant.now().plus(EARLY_RETRY_TOLERANCE))) {
+            return ClaimResult.skip();
+        }
+
         // Every claim counts as an attempt, including ones that ended in a worker crash, so a job that keeps
         // killing its worker (a poison message) still hits the retry limit instead of looping forever.
         if (job.getAttempts() >= job.getMaxAttempts()) {
@@ -210,9 +221,16 @@ public class JobService {
                     + " stopped renewing during attempt " + job.getAttempts();
             try {
                 if (job.getAttempts() >= job.getMaxAttempts()) {
-                    if (repository.killExpired(job.getId(), JobStatus.RUNNING, JobStatus.DEAD, reason, now,
-                            job.getAttempts()) == 1) {
-                        publisher.publishDeadLetter(job.getId());
+                    // Status change and dead-letter message commit together, so neither can be lost.
+                    Boolean killed = tx.execute(status -> {
+                        if (repository.killExpired(job.getId(), JobStatus.RUNNING, JobStatus.DEAD, reason, now,
+                                job.getAttempts()) != 1) {
+                            return false;
+                        }
+                        jdbc.update("insert into outbox (job_id, dead_letter) values (?, true)", job.getId());
+                        return true;
+                    });
+                    if (Boolean.TRUE.equals(killed)) {
                         reaped++;
                     }
                 } else if (repository.requeueExpired(job.getId(), JobStatus.RUNNING, JobStatus.QUEUED, reason, now,
@@ -228,20 +246,49 @@ public class JobService {
         return reaped;
     }
 
-    /** Republishes jobs that are QUEUED but whose message went missing. Backstop behind the outbox. */
-    public int republishStaleQueued(Instant cutoff) {
-        List<Job> stale = repository.findTop100ByStatusAndUpdatedAtBefore(JobStatus.QUEUED, cutoff);
+    /**
+     * Republishes QUEUED jobs and overdue retries whose message went missing. Backstop behind the outbox.
+     * Does nothing while messages are still waiting on the main queue: a job that looks stale then is most
+     * likely just waiting its turn, and republishing it would only add duplicates.
+     */
+    public int republishStale(Instant cutoff) {
+        if (publisher.waitingJobs() > 0) {
+            return 0;
+        }
+        return republish(repository.findTop100ByStatusAndUpdatedAtBefore(JobStatus.QUEUED, cutoff))
+                + republish(repository.findTop100ByStatusAndNextRunAtBeforeAndUpdatedAtBefore(
+                        JobStatus.RETRYING, cutoff, cutoff));
+    }
+
+    private int republish(List<Job> stale) {
         int republished = 0;
         for (Job job : stale) {
             try {
                 publisher.publishNew(job.getId());
-                repository.touch(job.getId(), JobStatus.QUEUED, Instant.now());
+                repository.touch(job.getId(), job.getStatus(), Instant.now());
                 republished++;
             } catch (Exception e) {
                 log.warn("Could not republish stale job {}", job.getId(), e);
             }
         }
         return republished;
+    }
+
+    // ---------------------------------------------------------------- replay
+
+    /**
+     * Requeues a DEAD job. Effects already recorded in the ledger stay recorded, so they are not applied again.
+     *
+     * @return false if the job was not DEAD
+     */
+    public boolean replay(UUID jobId) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            if (repository.replay(jobId, JobStatus.DEAD, JobStatus.QUEUED, Instant.now()) != 1) {
+                return false;
+            }
+            jdbc.update("insert into outbox (job_id) values (?)", jobId);
+            return true;
+        }));
     }
 
     private static String truncate(String error) {

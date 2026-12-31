@@ -1,6 +1,10 @@
 spring:
   application:
     name: job-scheduler
+  task:
+    scheduling:
+      pool:
+        size: 4                     # a reaper waiting on a locked row must not stall the outbox relay
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/jobs}
     username: ${DB_USER:jobs}

@@ -55,7 +55,7 @@ public class OutboxRelay {
     public int relayOnce() {
         Integer relayed = tx.execute(status -> {
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "select id, job_id from outbox order by id limit ? for update skip locked", BATCH_SIZE);
+                    "select id, job_id, dead_letter from outbox order by id limit ? for update skip locked", BATCH_SIZE);
             if (rows.isEmpty()) {
                 return 0;
             }
@@ -63,9 +63,16 @@ public class OutboxRelay {
             List<UUID> jobIds = new ArrayList<>(rows.size());
             for (Map<String, Object> row : rows) {
                 ids.add(((Number) row.get("id")).longValue());
-                jobIds.add((UUID) row.get("job_id"));
+                UUID jobId = (UUID) row.get("job_id");
+                if ((Boolean) row.get("dead_letter")) {
+                    publisher.publishDeadLetter(jobId);
+                } else {
+                    jobIds.add(jobId);
+                }
             }
-            publisher.publishNewBatch(jobIds);
+            if (!jobIds.isEmpty()) {
+                publisher.publishNewBatch(jobIds);
+            }
             jdbc.batchUpdate("delete from outbox where id = ?", ids, ids.size(),
                     (ps, id) -> ps.setLong(1, id));
             return rows.size();
