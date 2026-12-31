@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -46,21 +47,26 @@ public class JobProcessor {
     private final String workerId =
             System.getenv().getOrDefault("HOSTNAME", "worker") + "-" + UUID.randomUUID().toString().substring(0, 8);
 
-    /** One daemon thread renews the leases of every job this worker is running. If the JVM hangs, renewals stop. */
-    private final ScheduledExecutorService heartbeats = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "lease-heartbeat");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /**
+     * Renews the leases of running jobs. There is one thread per consumer, so a renewal blocked on one job's row
+     * lock does not delay the others. If the JVM hangs, renewals stop.
+     */
+    private final ScheduledExecutorService heartbeats;
 
     public JobProcessor(JobService jobService, JobExecutor executor, JobPublisher publisher, BackoffPolicy backoff,
-                        MeterRegistry meterRegistry, SchedulerProperties properties) {
+                        MeterRegistry meterRegistry, SchedulerProperties properties,
+                        @Value("${spring.rabbitmq.listener.simple.concurrency:2}") int concurrency) {
         this.jobService = jobService;
         this.executor = executor;
         this.publisher = publisher;
         this.backoff = backoff;
         this.meterRegistry = meterRegistry;
         this.renewMillis = properties.lease().renewEvery().toMillis();
+        this.heartbeats = Executors.newScheduledThreadPool(concurrency, runnable -> {
+            Thread thread = new Thread(runnable, "lease-heartbeat");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /**
@@ -68,7 +74,9 @@ public class JobProcessor {
      *                          requeues the message so nothing is lost.
      */
     public Settlement process(UUID jobId, boolean redelivered) {
-        ClaimResult claim = jobService.claim(jobId, redelivered, workerId);
+        // Unique per claim: replaying a dead job restarts attempt numbers, so an old attempt must not match.
+        String owner = workerId + "-" + UUID.randomUUID().toString().substring(0, 4);
+        ClaimResult claim = jobService.claim(jobId, redelivered, owner);
         switch (claim.outcome()) {
             case SKIP -> {
                 log.debug("Skipping delivery for job {}", jobId);

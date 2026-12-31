@@ -49,6 +49,16 @@ public class JobController {
                 .body(JobResponse.from(job));
     }
 
+    /** Requeues a DEAD job: 202 on success, 404 if unknown, 409 if the job is not DEAD. */
+    @PostMapping("/{id}/retry")
+    public ResponseEntity<JobResponse> retry(@PathVariable UUID id) {
+        get(id);
+        if (!jobService.replay(id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only DEAD jobs can be retried: " + id);
+        }
+        return ResponseEntity.accepted().body(get(id));
+    }
+
     @GetMapping("/{id}")
     public JobResponse get(@PathVariable UUID id) {
         return jobService.find(id)

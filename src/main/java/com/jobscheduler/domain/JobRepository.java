@@ -23,6 +23,9 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
 
     List<Job> findTop100ByStatusAndUpdatedAtBefore(JobStatus status, Instant cutoff);
 
+    /** Retries whose scheduled time passed long ago, so their delayed message is presumed lost. */
+    List<Job> findTop100ByStatusAndNextRunAtBeforeAndUpdatedAtBefore(JobStatus status, Instant due, Instant updated);
+
     long countByStatus(JobStatus status);
 
     Optional<Job> findByIdempotencyKey(String idempotencyKey);
@@ -33,7 +36,8 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
-            update Job j set j.leaseExpiresAt = :until
+            update Job j
+               set j.leaseExpiresAt = case when j.leaseExpiresAt > :until then j.leaseExpiresAt else :until end
              where j.id = :id and j.status = :status and j.workerId = :worker and j.attempts = :attempt
             """)
     int renewLease(@Param("id") UUID id, @Param("status") JobStatus status, @Param("worker") String worker,
@@ -132,4 +136,16 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update Job j set j.updatedAt = :now where j.id = :id and j.status = :status")
     int touch(@Param("id") UUID id, @Param("status") JobStatus status, @Param("now") Instant now);
+
+    /** Puts a DEAD job back in the queue with a fresh set of attempts. */
+    @Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Job j
+               set j.status = :to, j.attempts = 0, j.workerId = null, j.lastError = null, j.startedAt = null,
+                   j.finishedAt = null, j.nextRunAt = null, j.leaseExpiresAt = null, j.updatedAt = :now
+             where j.id = :id and j.status = :from
+            """)
+    int replay(@Param("id") UUID id, @Param("from") JobStatus from, @Param("to") JobStatus to,
+               @Param("now") Instant now);
 }

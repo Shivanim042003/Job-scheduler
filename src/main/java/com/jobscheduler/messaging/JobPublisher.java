@@ -38,7 +38,13 @@ public class JobPublisher {
         publish("", Topology.retryQueue(failedAttempt), jobId);
     }
 
-    /** Puts a message straight onto the dead-letter queue (used when the reaper declares a job dead). */
+    /** Messages ready on the main queue, waiting for a worker. */
+    public long waitingJobs() {
+        Long count = rabbitTemplate.execute(channel -> channel.messageCount(Topology.JOBS_QUEUE));
+        return count == null ? 0 : count;
+    }
+
+    /** Puts a message straight onto the dead-letter queue (used by the outbox relay). */
     public void publishDeadLetter(UUID jobId) {
         publish(Topology.DEAD_LETTER_EXCHANGE, Topology.DEAD_LETTER_ROUTING_KEY, jobId);
     }

@@ -1,6 +1,9 @@
 package com.jobscheduler.service;
 
+import com.jobscheduler.config.SchedulerProperties;
 import com.jobscheduler.domain.Job;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,8 +42,11 @@ public class IdempotentEffects {
 
     private final JdbcTemplate jdbc;
 
-    public IdempotentEffects(JdbcTemplate jdbc) {
+    private final SchedulerProperties properties;
+
+    public IdempotentEffects(JdbcTemplate jdbc, SchedulerProperties properties) {
         this.jdbc = jdbc;
+        this.properties = properties;
     }
 
     /**
@@ -50,15 +56,19 @@ public class IdempotentEffects {
      */
     @Transactional
     public EffectResult runOnceAsOwner(Job job, String effectKey, Runnable effect) {
-        // FOR SHARE: blocks a concurrent takeover/reaper UPDATE of this row until we commit, and fails the
-        // ownership check if the takeover already happened.
+        // Row lock: blocks a concurrent takeover/reaper UPDATE until we commit, and fails the ownership check if
+        // the takeover already happened. It is exclusive among lockers so the lease update below cannot deadlock.
         List<Integer> owned = jdbc.queryForList(
-                "select 1 from jobs where id = ? and status = 'RUNNING' and worker_id = ? and attempts = ? for share",
+                "select 1 from jobs where id = ? and status = 'RUNNING' and worker_id = ? and attempts = ? for no key update",
                 Integer.class, job.getId(), job.getWorkerId(), job.getAttempts());
         if (owned.isEmpty()) {
             return EffectResult.NOT_OWNER;
         }
-        return runOnce(job.getId(), effectKey, effect) ? EffectResult.APPLIED : EffectResult.ALREADY_APPLIED;
+        boolean applied = runOnce(job.getId(), effectKey, effect);
+        // The lock also held off this job's heartbeat, so renew here before a waiting reaper gets the row.
+        jdbc.update("update jobs set lease_expires_at = ? where id = ?",
+                Timestamp.from(Instant.now().plus(properties.lease().duration())), job.getId());
+        return applied ? EffectResult.APPLIED : EffectResult.ALREADY_APPLIED;
     }
 
     /**

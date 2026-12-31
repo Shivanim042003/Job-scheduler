@@ -30,9 +30,9 @@ public class StaleJobSweeper {
     @Scheduled(fixedDelayString = "${scheduler.sweeper.interval-millis:5000}")
     public void sweep() {
         Instant cutoff = Instant.now().minus(properties.sweeper().staleAfter());
-        int republished = jobService.republishStaleQueued(cutoff);
+        int republished = jobService.republishStale(cutoff);
         if (republished > 0) {
-            log.info("Republished {} stale queued job(s)", republished);
+            log.info("Republished {} stale job(s)", republished);
         }
     }
 }
