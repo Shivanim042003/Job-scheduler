@@ -8,8 +8,8 @@ working when workers crash, hang, or report late.
 
 ## Results
 
-- **Scales with workers:** 14.7 -> 78.0 jobs/s (5.3x) going from 1 to 6 worker containers on one machine, with no
-  lost jobs in 3,000 benchmarked jobs (simulated 100 ms tasks). See [Benchmarks](#benchmarks).
+- **Scales with workers:** 17.4 -> 93.4 jobs/s (5.4x) going from 1 to 6 worker containers on one machine, with no
+  lost jobs in 9,000 benchmarked jobs (simulated 100 ms tasks). See [Benchmarks](#benchmarks).
 - **Survives failures:** worker crashes, hung workers, late results from replaced workers, duplicate messages, lost
   publishes and client retries are each handled and each covered by an automated test. See
   [Failure modes handled](#failure-modes-handled).
@@ -140,19 +140,19 @@ Add your own by registering a `JobHandler` bean.
 
 ## Benchmarks
 
-Setup: Docker Compose on one machine (Intel(R) Core(TM) Ultra 9 288V, 32 GB RAM), 2 consumers per worker, 1,000 jobs per run, each job a
+Setup: Docker Compose on one machine (Intel(R) Core(TM) Ultra 9 288V, 32 GB RAM), 2 consumers per worker, 1,000 jobs per run (median of 3 runs per row), each job a
 simulated 100 ms task, submitted as a single burst. Throughput is jobs divided by the time from the first job's
 creation to the last job's completion, from the server's own timestamps. Every run finished with 1000 succeeded,
 0 dead, 0 lost.
 
 | Workers | Throughput | Speedup vs 1 worker | Scaling efficiency |
 |--------:|-----------:|--------------------:|-------------------:|
-| 1 | 14.7 jobs/s | 1.0x | - |
-| 3 | 42.6 jobs/s | 2.9x | 97% |
-| 6 | 78.0 jobs/s | 5.3x | 88% |
+| 1 | 17.4 jobs/s | 1.0x | - |
+| 3 | 48.9 jobs/s | 2.8x | 94% |
+| 6 | 93.4 jobs/s | 5.4x | 89% |
 
 With 100 ms tasks and 2 consumers per worker the theoretical ceiling is about 20 jobs/s per worker; the remainder is
-per-job database and broker overhead. Submission itself ran at 306-357 jobs/s.
+per-job database and broker overhead. Submission itself ran at about 570-1,070 jobs/s.
 
 Reproduce (Python 3.8+, no dependencies; wait about 60 seconds after scaling up for new workers to boot):
 
@@ -170,9 +170,11 @@ rate below the throughput above:
 python scripts/loadtest.py --jobs 600 --work-ms 100 --rate 30   # steady 30 jobs/s: reports p50/p95/p99 latency
 ```
 
+If submission seems to stall on Windows, add `--api http://127.0.0.1:8081`.
+
 In burst mode the reported latency is mostly queue wait behind the burst and should not be quoted.
 
-**Latency (steady-load run, separate from the throughput table above):** 600 jobs submitted at a steady 30 jobs/s to 6 workers, simulated 100 ms tasks. End-to-end latency is the time from the job's creation timestamp in the API to its completion timestamp recorded by the worker: p50 156 ms, p95 232 ms, p99 633 ms, 0 lost. Throughput equaled the arrival rate (29.9 jobs/s), so the system was keeping up and the figures are not inflated by queueing. The throughput table above is a different test: a single burst of 1,000 jobs at maximum rate, where latency is mostly queue wait.
+**Latency (steady-load run, separate from the throughput table above):** 600 jobs submitted at a steady 30 jobs/s to 6 workers, simulated 100 ms tasks. End-to-end latency is the time from the job's creation timestamp in the API to its completion timestamp recorded by the worker: p50 147 ms, p95 186 ms, p99 209 ms, 0 lost. Throughput equaled the arrival rate (29.9 jobs/s), so the system was keeping up and the figures are not inflated by queueing. The throughput table above is a different test: a single burst of 1,000 jobs at maximum rate, where latency is mostly queue wait.
 
 ## Observability
 
